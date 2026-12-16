@@ -14,7 +14,8 @@
 
   let dbPromise = null;
 
-  function openDB() {
+  function openDB(forceReconnect) {
+    if (forceReconnect) dbPromise = null;
     if (dbPromise) return dbPromise;
     dbPromise = new Promise((resolve, reject) => {
       if (!("indexedDB" in global)) {
@@ -31,10 +32,43 @@
           db.createObjectStore(STORE_DEMO_SUBMISSIONS, { keyPath: "id" });
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error || new Error("Error al abrir IndexedDB"));
+      req.onsuccess = () => {
+        const db = req.result;
+        // En iOS Safari, al abrir la cámara/galería el sistema cierra la conexión IDB en segundo plano
+        db.onclose = () => {
+          dbPromise = null;
+        };
+        db.onversionchange = () => {
+          try { db.close(); } catch (_) {}
+          dbPromise = null;
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        dbPromise = null;
+        reject(req.error || new Error("Error al abrir IndexedDB"));
+      };
     });
     return dbPromise;
+  }
+
+  async function withDB(operation) {
+    try {
+      const db = await openDB(false);
+      return await operation(db);
+    } catch (err) {
+      const msg = String((err && err.message) || err || "");
+      const isClosing =
+        (err && err.name === "InvalidStateError") ||
+        msg.toLowerCase().includes("closing") ||
+        msg.toLowerCase().includes("closed");
+      if (isClosing) {
+        // Reconectar automáticamente tras regreso de cámara/galería en iPhone Safari
+        const freshDb = await openDB(true);
+        return await operation(freshDb);
+      }
+      throw err;
+    }
   }
 
   function generateId() {
@@ -101,85 +135,99 @@
   }
 
   async function saveDraftPhoto(slotIndex, photoRecord) {
-    const db = await openDB();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_DRAFT_PHOTOS, "readwrite");
-      const store = tx.objectStore(STORE_DRAFT_PHOTOS);
-      store.put({
-        slotIndex,
-        ...photoRecord,
-        updatedAt: new Date().toISOString()
-      });
-      tx.oncomplete = () => resolve(true);
-      tx.onerror = () => reject(tx.error || new Error("No se pudo guardar la foto"));
-    });
+    return withDB(
+      (db) =>
+        new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_DRAFT_PHOTOS, "readwrite");
+          const store = tx.objectStore(STORE_DRAFT_PHOTOS);
+          store.put({
+            slotIndex,
+            ...photoRecord,
+            updatedAt: new Date().toISOString()
+          });
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => reject(tx.error || new Error("No se pudo guardar la foto"));
+        })
+    );
   }
 
   async function getAllDraftPhotos() {
-    const db = await openDB();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_DRAFT_PHOTOS, "readonly");
-      const store = tx.objectStore(STORE_DRAFT_PHOTOS);
-      const req = store.getAll();
-      req.onsuccess = () => {
-        const map = {};
-        (req.result || []).forEach((item) => {
-          map[item.slotIndex] = item;
-        });
-        resolve(map);
-      };
-      req.onerror = () => reject(req.error || new Error("Error leyendo fotos guardadas"));
-    });
+    return withDB(
+      (db) =>
+        new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_DRAFT_PHOTOS, "readonly");
+          const store = tx.objectStore(STORE_DRAFT_PHOTOS);
+          const req = store.getAll();
+          req.onsuccess = () => {
+            const map = {};
+            (req.result || []).forEach((item) => {
+              map[item.slotIndex] = item;
+            });
+            resolve(map);
+          };
+          req.onerror = () => reject(req.error || new Error("Error leyendo fotos guardadas"));
+        })
+    );
   }
 
   async function deleteDraftPhoto(slotIndex) {
-    const db = await openDB();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_DRAFT_PHOTOS, "readwrite");
-      tx.objectStore(STORE_DRAFT_PHOTOS).delete(slotIndex);
-      tx.oncomplete = () => resolve(true);
-      tx.onerror = () => reject(tx.error);
-    });
+    return withDB(
+      (db) =>
+        new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_DRAFT_PHOTOS, "readwrite");
+          tx.objectStore(STORE_DRAFT_PHOTOS).delete(slotIndex);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => reject(tx.error);
+        })
+    );
   }
 
   async function clearAllDraftPhotos() {
-    const db = await openDB();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_DRAFT_PHOTOS, "readwrite");
-      tx.objectStore(STORE_DRAFT_PHOTOS).clear();
-      tx.oncomplete = () => resolve(true);
-      tx.onerror = () => reject(tx.error);
-    });
+    return withDB(
+      (db) =>
+        new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_DRAFT_PHOTOS, "readwrite");
+          tx.objectStore(STORE_DRAFT_PHOTOS).clear();
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => reject(tx.error);
+        })
+    );
   }
 
   async function saveDemoSubmission(record) {
-    const db = await openDB();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_DEMO_SUBMISSIONS, "readwrite");
-      tx.objectStore(STORE_DEMO_SUBMISSIONS).put(record);
-      tx.oncomplete = () => resolve(record);
-      tx.onerror = () => reject(tx.error);
-    });
+    return withDB(
+      (db) =>
+        new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_DEMO_SUBMISSIONS, "readwrite");
+          tx.objectStore(STORE_DEMO_SUBMISSIONS).put(record);
+          tx.oncomplete = () => resolve(record);
+          tx.onerror = () => reject(tx.error);
+        })
+    );
   }
 
   async function getDemoSubmissions() {
-    const db = await openDB();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_DEMO_SUBMISSIONS, "readonly");
-      const req = tx.objectStore(STORE_DEMO_SUBMISSIONS).getAll();
-      req.onsuccess = () => {
-        const list = (req.result || []).sort(
-          (a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime()
-        );
-        resolve(list);
-      };
-      req.onerror = () => reject(req.error);
-    });
+    return withDB(
+      (db) =>
+        new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_DEMO_SUBMISSIONS, "readonly");
+          const req = tx.objectStore(STORE_DEMO_SUBMISSIONS).getAll();
+          req.onsuccess = () => {
+            const list = (req.result || []).sort(
+              (a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime()
+            );
+            resolve(list);
+          };
+          req.onerror = () => reject(req.error);
+        })
+    );
   }
 
   async function resetParticipantProgress() {
     global.localStorage.removeItem(STATE_KEY);
-    await clearAllDraftPhotos();
+    try {
+      await clearAllDraftPhotos();
+    } catch (_) {}
     return getOrCreateState();
   }
 

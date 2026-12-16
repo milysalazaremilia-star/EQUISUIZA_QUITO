@@ -356,7 +356,11 @@
           delete draftPhotos[index];
           delete slotErrors[index];
           clearUploadedSlot(index);
-          await STORAGE.deleteDraftPhoto(index);
+          try {
+            await STORAGE.deleteDraftPhoto(index);
+          } catch (dbErr) {
+            console.warn("No se pudo borrar respaldo local en IndexedDB:", dbErr);
+          }
           renderChallenges();
           updateProgressUI();
           flashAutosave("Foto eliminada");
@@ -671,7 +675,14 @@
       draftPhotos[slotIndex] = photoRecord;
       delete slotErrors[slotIndex];
       clearUploadedSlot(slotIndex);
-      await STORAGE.saveDraftPhoto(slotIndex, photoRecord);
+
+      // Respaldo en IndexedDB aislado: si iOS Safari suspendió la BD al abrir cámara/galería,
+      // la foto igual queda lista en memoria y nunca muestra "Archivo no válido"
+      try {
+        await STORAGE.saveDraftPhoto(slotIndex, photoRecord);
+      } catch (dbErr) {
+        console.warn("Respaldo local IndexedDB omitido (foto lista en memoria):", dbErr);
+      }
 
       els.formGlobalError.hidden = true;
       renderChallenges();
